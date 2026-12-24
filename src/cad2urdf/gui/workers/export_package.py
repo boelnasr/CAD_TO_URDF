@@ -26,8 +26,8 @@ def _materialize_link_into_pkg(link: Link, out_dir: Path) -> Link:
 
     Mirrors the CLI's _load_mesh_to_link + _populate_inertia two-step:
     1. Export visual STL → meshes/visual/<name>.stl
-    2. Copy visual STL → meshes/collision/<name>.stl
-    3. Compute mass/COM/inertia from the written STL
+    2. Copy visual STL → meshes/collision/<name>.stl (not for visual-only links)
+    3. Compute mass/COM/inertia from the mesh (not without a density)
     4. Return a new Link with package-relative paths + fully-populated InertialOverride
 
     Links whose visual_mesh_path is not an absolute file are left untouched
@@ -50,11 +50,8 @@ def _materialize_link_into_pkg(link: Link, out_dir: Path) -> Link:
         )
 
     visual_rel = Path("meshes/visual") / f"{link.name}.stl"
-    collision_rel = Path("meshes/collision") / f"{link.name}.stl"
     visual_dst = out_dir / visual_rel
-    collision_dst = out_dir / collision_rel
     visual_dst.parent.mkdir(parents=True, exist_ok=True)
-    collision_dst.parent.mkdir(parents=True, exist_ok=True)
 
     mesh = trimesh.load(
         str(visual_src), file_type=visual_src.suffix.lower().lstrip("."), force="mesh"
@@ -62,18 +59,27 @@ def _materialize_link_into_pkg(link: Link, out_dir: Path) -> Link:
     if not isinstance(mesh, trimesh.Trimesh):
         raise ValueError(f"could not load {visual_src} as a single mesh")
     mesh.export(str(visual_dst), file_type="stl")
-    shutil.copyfile(visual_dst, collision_dst)
 
-    mass, com, inertia = compute_inertial(
-        mesh, density=link.material_density, override=link.inertial_override
-    )
+    collision_rel: Path | None = None
+    if link.collision_mesh_path is not None:
+        collision_rel = Path("meshes/collision") / f"{link.name}.stl"
+        collision_dst = out_dir / collision_rel
+        collision_dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(visual_dst, collision_dst)
+
+    override = link.inertial_override
+    if link.material_density is not None:
+        mass, com, inertia = compute_inertial(
+            mesh, density=link.material_density, override=override, name=link.name
+        )
+        override = InertialOverride(mass=mass, com=com, inertia=inertia)
     return Link(
         name=link.name,
         visual_mesh_path=visual_rel,
         collision_mesh_path=collision_rel,
         material_density=link.material_density,
         material_name=link.material_name,
-        inertial_override=InertialOverride(mass=mass, com=com, inertia=inertia),
+        inertial_override=override,
         origin=link.origin,
     )
 

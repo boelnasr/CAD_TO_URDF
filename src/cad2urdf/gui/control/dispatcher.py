@@ -146,8 +146,16 @@ class CommandDispatcher:
 
         def transform(robot: Robot) -> Robot:
             old = robot.links[link_name]
+            # A visual-only link has no mass: there the material only sets the colour.
+            visual_only = (
+                old.visual_mesh_path is not None
+                and old.collision_mesh_path is None
+                and old.material_density is None
+            )
             new_link = dc_replace(
-                old, material_density=material.density_kg_m3, material_name=material.name
+                old,
+                material_density=None if visual_only else material.density_kg_m3,
+                material_name=material.name,
             )
             new_links = {**robot.links, link_name: new_link}
             return dc_replace(robot, links=new_links, joints=dict(robot.joints))

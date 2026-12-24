@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import trimesh
 
 from cad2urdf.core.kinematic.model import InertialOverride, Link, Robot
 
@@ -139,3 +140,40 @@ def test_recompute_on_frame_link_does_not_raise_issue5(qtbot, base_stl) -> None:
     dock._on_recompute()
 
     assert dock._worker is None
+
+
+def _open_cube_stl(path: Path) -> Path:
+    cube = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    trimesh.Trimesh(cube.vertices, cube.faces[1:], process=False).export(str(path))
+    return path
+
+
+def test_recompute_job_warning_falls_back_to_mesh_stem(tmp_path, caplog) -> None:
+    from cad2urdf.gui.workers.recompute_inertia import build_recompute_job
+
+    stl = _open_cube_stl(tmp_path / "mesh_file.stl")
+    build_recompute_job(mesh_path=stl, density=1000.0, override=InertialOverride())(
+        lambda c, t, m: None
+    )
+    assert "mesh mesh_file is non-watertight" in caplog.text
+
+
+def test_recompute_names_link_and_scales_inertia(qtbot, tmp_path, caplog) -> None:
+    from cad2urdf.gui.panels.inertia_editor import InertiaEditorDock
+    from cad2urdf.gui.state.controller import RobotController
+
+    robot = _robot_with_real_mesh(_open_cube_stl(tmp_path / "mesh_file.stl"))
+    robot.links["base"].inertial_override = InertialOverride(mass=6.0)
+    c = RobotController()
+    c.replace(robot)
+    dock = InertiaEditorDock(c)
+    qtbot.addWidget(dock)
+    dock.show_link("base")
+
+    with qtbot.waitSignal(dock.recomputed, timeout=5000):
+        dock.recompute_button.click()
+
+    assert "mesh base is non-watertight" in caplog.text
+    # Unit cube: m * a^2 / 6 = 1 kg*m^2.
+    diag = [float(v) for v in dock.auto_inertia_label.text().strip("[]").split()]
+    assert diag == pytest.approx([1.0, 1.0, 1.0], rel=1e-6)

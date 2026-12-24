@@ -56,6 +56,23 @@ def test_set_link_material_changes_density(dispatcher, two_meshes):
     assert arm["material_density"] == pytest.approx(7850.0)
 
 
+def test_set_link_material_keeps_visual_only_link_without_density(dispatcher, two_meshes):
+    """A density would give the link an <inertial> block on the next export."""
+    _imported(dispatcher, two_meshes)
+
+    def make_arm_visual_only(robot):
+        arm = replace(robot.links["arm"], collision_mesh_path=None, material_density=None)
+        return replace(robot, links={**robot.links, "arm": arm})
+
+    dispatcher._controller.apply(make_arm_visual_only, label="visual only")
+    resp = dispatcher.dispatch(
+        {"command": "set_link_material", "args": {"link": "arm", "material": "steel_1018"}}
+    )
+    arm = next(link for link in resp["result"]["links"] if link["name"] == "arm")
+    assert arm["material_name"] == "steel_1018"
+    assert arm["material_density"] is None
+
+
 def test_remove_link(dispatcher, two_meshes):
     _imported(dispatcher, two_meshes)
     resp = dispatcher.dispatch({"command": "remove_link", "args": {"link": "arm"}})

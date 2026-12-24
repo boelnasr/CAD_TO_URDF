@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
+import numpy as np
 import pytest
 import trimesh
 
@@ -209,3 +211,147 @@ def test_inputs_sharing_a_link_name_are_rejected_before_writing_issue12(
     assert str(paths[0]) in err and str(paths[1]) in err
     assert "link name" in err
     assert not out_pkg.exists()
+
+
+def _run_two_boxes(
+    tmp_path: Path, extra_yaml: str, *cli_args: str, open_b: bool = False
+) -> tuple[int, Path]:
+    """Convert link_a (base) + link_b, two 0.1 m cubes joined by a revolute joint."""
+    a = tmp_path / "link_a.stl"
+    b = tmp_path / "link_b.stl"
+    box = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+    box.export(str(a), file_type="stl")
+    if open_b:
+        box.update_faces(np.arange(len(box.faces)) > 0)
+    box.export(str(b), file_type="stl")
+    joints = tmp_path / "joints.yaml"
+    joints.write_text(
+        f"""
+robot_name: arm
+base_link: link_a
+joints:
+  - name: j3
+    type: revolute
+    parent: link_a
+    child: link_b
+    axis: [0, 0, 1]
+    limits: {{lower: -4.71238898, upper: 1.5, effort: 10, velocity: 2}}
+{extra_yaml}
+"""
+    )
+    out_pkg = tmp_path / "arm_description"
+    rc = main(
+        [str(a), str(b), "--joints", str(joints), "-o", str(out_pkg), "--no-validate", *cli_args]
+    )
+    return rc, out_pkg
+
+
+def _urdf_link(out_pkg: Path, name: str, robot_name: str = "arm") -> ET.Element:
+    root = ET.parse(out_pkg / "urdf" / f"{robot_name}.urdf").getroot()
+    link = root.find(f"link[@name='{name}']")
+    assert link is not None
+    return link
+
+
+def _inertial_values(link: ET.Element) -> tuple[float, list[float], dict[str, float]]:
+    mass, origin, inertia = (
+        link.find(f"inertial/{tag}") for tag in ("mass", "origin", "inertia")
+    )
+    assert mass is not None and origin is not None and inertia is not None
+    return (
+        float(mass.attrib["value"]),
+        [float(x) for x in origin.attrib["xyz"].split()],
+        {k: float(v) for k, v in inertia.attrib.items()},
+    )
+
+
+# --robot-name rebuilds the config, which must not lose the links section.
+@pytest.mark.parametrize(
+    ("cli_args", "robot_name"), [((), "arm"), (("--robot-name", "renamed"), "renamed")]
+)
+def test_links_mass_override_scales_inertia(
+    tmp_path: Path, cli_args: tuple[str, ...], robot_name: str
+) -> None:
+    rc, out_pkg = _run_two_boxes(tmp_path, "links: {link_b: {mass: 11.5}}", *cli_args)
+
+    assert rc == 0
+    mass, com, inertia = _inertial_values(_urdf_link(out_pkg, "link_b", robot_name))
+    assert mass == 11.5
+    assert com == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
+    # Solid cube: I = m * s^2 / 6 about each axis.
+    expected = 11.5 * 0.1**2 / 6
+    assert [inertia[k] for k in ("ixx", "iyy", "izz")] == pytest.approx([expected] * 3, rel=1e-5)
+    # The other link keeps its computed mass (aluminium, 2700 kg/m^3).
+    assert _inertial_values(_urdf_link(out_pkg, "link_a", robot_name))[0] == pytest.approx(
+        2.7, rel=1e-3
+    )
+
+
+def test_links_full_override_is_written_verbatim(tmp_path: Path) -> None:
+    rc, out_pkg = _run_two_boxes(
+        tmp_path,
+        """
+links:
+  link_b:
+    mass: 11.5
+    com: [0.01, -0.02, 0.123456789]
+    inertia: {ixx: 0.1, iyy: 0.12, izz: 0.05, ixy: 0.001, ixz: -0.002, iyz: 0.003}
+""",
+    )
+
+    assert rc == 0
+    assert _inertial_values(_urdf_link(out_pkg, "link_b")) == (
+        11.5,
+        [0.01, -0.02, 0.123456789],
+        {"ixx": 0.1, "iyy": 0.12, "izz": 0.05, "ixy": 0.001, "ixz": -0.002, "iyz": 0.003},
+    )
+
+
+def test_links_visual_only_is_drawn_but_has_no_collision_or_inertial(tmp_path: Path) -> None:
+    rc, out_pkg = _run_two_boxes(
+        tmp_path, "materials: {link_b: steel_1018}\nlinks: {link_b: {visual_only: true}}"
+    )
+
+    assert rc == 0
+    link = _urdf_link(out_pkg, "link_b")
+    assert [child.tag for child in link] == ["visual"]
+    mesh = link.find("visual/geometry/mesh")
+    assert mesh is not None
+    assert mesh.attrib["filename"] == "package://arm_description/meshes/visual/link_b.stl"
+    material = link.find("visual/material")
+    assert material is not None and material.attrib["name"] == "steel_1018"
+    assert (out_pkg / "meshes" / "visual" / "link_b.stl").is_file()
+    assert [p.name for p in (out_pkg / "meshes" / "collision").iterdir()] == ["link_a.stl"]
+    assert {c.tag for c in _urdf_link(out_pkg, "link_a")} == {"inertial", "visual", "collision"}
+
+
+def test_links_unknown_name_is_rejected_before_writing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, out_pkg = _run_two_boxes(tmp_path, "links: {link_a: {mass: 1}, Link_b: {mass: 2}}")
+
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert str(tmp_path / "joints.yaml") in err
+    assert "'Link_b'" in err
+    assert not out_pkg.exists()
+
+
+def test_joint_limit_is_not_rounded(tmp_path: Path) -> None:
+    rc, out_pkg = _run_two_boxes(tmp_path, "")
+
+    assert rc == 0
+    limit = ET.parse(out_pkg / "urdf" / "arm.urdf").find("joint/limit")
+    assert limit is not None
+    assert limit.attrib["lower"] == "-4.71238898"
+
+
+def test_open_mesh_warning_names_the_link(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    rc, _ = _run_two_boxes(tmp_path, "", open_b=True)
+
+    assert rc == 0
+    warnings = [r.getMessage() for r in caplog.records if "convex hull" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "link_b" in warnings[0]

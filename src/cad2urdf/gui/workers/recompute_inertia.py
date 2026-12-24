@@ -21,8 +21,12 @@ def build_recompute_job(
     mesh_path: Path,
     density: float,
     override: InertialOverride,
+    link_name: str | None = None,
 ) -> Callable[[Callable[[int, int, str], None]], InertiaResult]:
-    """Return a Worker job that loads `mesh_path` and returns mass, COM, inertia."""
+    """Return a Worker job that loads `mesh_path` and returns mass, COM, inertia.
+
+    `link_name` labels mesh warnings; without it the mesh file stem is used.
+    """
 
     def job(report: Callable[[int, int, str], None]) -> InertiaResult:
         report(0, 2, f"loading {mesh_path.name}")
@@ -35,7 +39,9 @@ def build_recompute_job(
             raise ValueError(f"could not load {mesh_path} as a single mesh")
 
         report(1, 2, "computing inertia")
-        mass, com, inertia = compute_inertial(mesh, density=density, override=override)
+        mass, com, inertia = compute_inertial(
+            mesh, density=density, override=override, name=link_name or mesh_path.stem
+        )
         return float(mass), np.asarray(com, dtype=float), np.asarray(inertia, dtype=float)
 
     return job
