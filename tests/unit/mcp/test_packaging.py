@@ -48,3 +48,15 @@ def test_core_dependencies_include_scipy_for_hull_fallback_issue30():
 
     names = {Requirement(dep).name.lower() for dep in _pyproject()["project"]["dependencies"]}
     assert "scipy" in names
+
+
+def test_default_materials_table_ships_inside_the_package():
+    """The table used to live in the repo-level config/ folder, which only an
+    editable install can see: wheel installs failed with "materials table not
+    found". It must be a package resource that setuptools is told to include."""
+    from importlib.resources import files
+
+    package = "cad2urdf.core.inertia"
+    assert files(package).joinpath("materials.json").is_file()
+    package_data = _pyproject()["tool"]["setuptools"]["package-data"]
+    assert "materials.json" in package_data[package]

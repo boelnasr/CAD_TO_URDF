@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from cad2urdf.core.kinematic.model import InertialOverride, Joint, Link, Robot
+from cad2urdf.core.kinematic.validate import validate_robot
 from cad2urdf.core.project.save import load_project, save_project
 from cad2urdf.core.urdf.emit import emit_urdf
 
@@ -87,3 +88,37 @@ def test_frame_link_project_roundtrip(tmp_path: Path) -> None:
     loaded = load_project(p)
     assert loaded.links["root"].visual_mesh_path is None
     assert loaded.links["root"].material_density is None
+
+
+def _visual_only(name: str, visual: Path) -> Link:
+    return Link(name, visual, None, None, "aluminum_6061", InertialOverride())
+
+
+def test_emit_visual_only_link(tmp_path: Path) -> None:
+    link = _visual_only("camera_fov", Path("meshes/visual/camera_fov.stl"))
+    robot = Robot("r", "camera_fov", {"camera_fov": link}, {})
+    out = tmp_path / "r.urdf"
+    emit_urdf(robot, out, package_name="r")
+    el = ET.parse(out).getroot().find("link")
+    assert el is not None
+    assert [child.tag for child in el] == ["visual"]
+    mesh = el.find("visual/geometry/mesh")
+    material = el.find("visual/material")
+    assert mesh is not None and material is not None
+    assert mesh.attrib["filename"] == "package://r/meshes/visual/camera_fov.stl"
+    assert material.attrib["name"] == "aluminum_6061"
+
+
+def test_visual_only_link_validates_and_round_trips_through_project(
+    tmp_path: Path,
+) -> None:
+    stl = tmp_path / "fov.stl"
+    stl.write_bytes(b"mesh")
+    robot = Robot("r", "camera_fov", {"camera_fov": _visual_only("camera_fov", stl)}, {})
+    assert validate_robot(robot) == []
+    save_project(robot, tmp_path / "r.cad2urdf")
+    loaded = load_project(tmp_path / "r.cad2urdf").links["camera_fov"]
+    assert loaded.visual_mesh_path is not None and loaded.visual_mesh_path.is_file()
+    assert loaded.collision_mesh_path is None
+    assert loaded.material_density is None
+    assert loaded.material_name == "aluminum_6061"

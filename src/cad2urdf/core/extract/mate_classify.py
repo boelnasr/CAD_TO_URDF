@@ -53,7 +53,8 @@ def _normalized_axis(value: NDArray[Any] | None) -> NDArray[Any] | None:
     norm = float(np.linalg.norm(axis))
     if norm <= np.finfo(float).eps:
         return None
-    return axis / norm
+    unit: NDArray[Any] = axis / norm
+    return unit
 
 
 def _finite_bound(value: float | None) -> float | None:

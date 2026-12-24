@@ -29,3 +29,19 @@ def test_unit_test_job_installs_qt_runtime_libraries_before_pytest() -> None:
     assert commands.index(system_dependencies) < next(
         index for index, command in enumerate(commands) if "pytest tests/unit" in command
     )
+
+
+def test_wheel_job_converts_an_example_from_a_non_editable_install() -> None:
+    """Editable installs hide files missing from the wheel, so one job must
+    install the built wheel and run the CLI from outside the checkout."""
+    workflow_path = Path(__file__).parents[2] / ".github" / "workflows" / "ci.yml"
+    workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+
+    steps = workflow["jobs"]["wheel-install"]["steps"]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    convert = next(step for step in steps if "cad2urdf " in step.get("run", ""))
+
+    assert "pip wheel" in commands
+    assert "pip install dist/" in commands
+    assert "pip install -e" not in commands
+    assert convert["working-directory"] == "${{ runner.temp }}"

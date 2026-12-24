@@ -1,4 +1,4 @@
-"""Material density table loader. Default table ships at config/materials.json."""
+"""Material density table loader. The default table ships as package data."""
 
 from __future__ import annotations
 
@@ -6,11 +6,12 @@ import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
+from importlib.resources import files
 from pathlib import Path
 from types import MappingProxyType
 
-PROJECT_ROOT = Path(__file__).resolve().parents[4]
-DEFAULT_TABLE_PATH = PROJECT_ROOT / "config" / "materials.json"
+# A package resource, not a repo path: wheels only contain files under cad2urdf/.
+DEFAULT_TABLE = files("cad2urdf.core.inertia").joinpath("materials.json")
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,7 @@ class Material:
 @cache
 def _load_material_table_inner(path: Path | None = None) -> dict[str, Material]:
     """Internal cached loader. Returns the underlying mutable dict."""
-    p = path or DEFAULT_TABLE_PATH
+    p = path or DEFAULT_TABLE
     if not p.is_file():
         raise FileNotFoundError(f"materials table not found: {p}")
     raw = json.loads(p.read_text())

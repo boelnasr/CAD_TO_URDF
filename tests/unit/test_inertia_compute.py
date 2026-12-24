@@ -133,3 +133,81 @@ def test_inconsistent_winding_falls_back_to_convex_hull_issue21(caplog) -> None:
     assert np.isclose(mass, 2.7, rtol=1e-6)
     assert np.allclose(com, 0.0, atol=1e-12)
     assert any("convex hull" in rec.message for rec in caplog.records)
+
+
+def _open_tetrahedron() -> trimesh.Trimesh:
+    verts = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+    return trimesh.Trimesh(vertices=verts, faces=np.array([[0, 1, 2], [0, 1, 3], [0, 2, 3]]))
+
+
+def test_mass_override_scales_auto_inertia() -> None:
+    """A cube of side a with known mass m must get m*a^2/6, not rho*a^5/6."""
+    a, m = 0.2, 11.5
+    cube = trimesh.creation.box(extents=(a, a, a))
+    mass, _, inertia = compute_inertial(cube, density=2700.0, override=InertialOverride(mass=m))
+    assert mass == m
+    assert np.allclose(inertia, np.eye(3) * m * a**2 / 6.0, rtol=1e-9, atol=1e-12)
+
+
+def test_mass_override_scales_convex_hull_inertia() -> None:
+    open_mesh = _open_tetrahedron()
+    auto_mass, _, auto_inertia = compute_inertial(open_mesh, 1000.0, InertialOverride())
+    _, _, inertia = compute_inertial(open_mesh, 1000.0, InertialOverride(mass=auto_mass / 4.0))
+    assert np.allclose(inertia, auto_inertia / 4.0, rtol=1e-12)
+
+
+def test_inertia_override_is_verbatim_with_mass_override() -> None:
+    cube = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    custom = np.diag([0.1, 0.2, 0.25])
+    _, _, inertia = compute_inertial(
+        cube, density=2700.0, override=InertialOverride(mass=5.0, inertia=custom)
+    )
+    assert np.array_equal(inertia, custom)
+
+
+def test_baked_result_is_not_scaled_again() -> None:
+    """Export bakes the result into the override, so a second pass must be a no-op."""
+    cube = trimesh.creation.box(extents=(0.2, 0.2, 0.2))
+    mass, com, inertia = compute_inertial(cube, 2700.0, InertialOverride(mass=5.0))
+    again = compute_inertial(cube, 2700.0, InertialOverride(mass=mass, com=com, inertia=inertia))
+    assert again[0] == mass
+    assert np.array_equal(again[2], inertia)
+
+
+def test_mass_override_without_volume_keeps_zero_inertia(monkeypatch) -> None:
+    """No positive auto mass means no scale factor; must not divide by zero."""
+    monkeypatch.setattr(trimesh.Trimesh, "mass", property(lambda self: 0.0))
+    monkeypatch.setattr(trimesh.Trimesh, "moment_inertia", property(lambda self: np.zeros((3, 3))))
+    cube = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    mass, _, inertia = compute_inertial(cube, 2700.0, InertialOverride(mass=5.0))
+    assert mass == 5.0
+    assert np.array_equal(inertia, np.zeros((3, 3)))
+
+
+def test_warning_names_the_link(caplog) -> None:
+    mesh = _open_tetrahedron()
+    mesh.metadata["file_name"] = "part.stl"
+    compute_inertial(mesh, 1000.0, InertialOverride(), name="upper_arm")
+    assert "mesh upper_arm is non-watertight" in caplog.text
+    caplog.clear()
+    compute_inertial(mesh, 1000.0, InertialOverride())
+    assert "mesh part.stl is non-watertight" in caplog.text
+    caplog.clear()
+    del mesh.metadata["file_name"]
+    compute_inertial(mesh, 1000.0, InertialOverride())
+    assert "mesh <unnamed> is non-watertight" in caplog.text
+
+
+def test_errors_name_the_link(caplog, monkeypatch) -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="upper_arm"):
+        compute_inertial(_open_tetrahedron(), 0.0, InertialOverride(), name="upper_arm")
+
+    def fail(self: trimesh.Trimesh) -> trimesh.Trimesh:
+        raise RuntimeError("degenerate")
+
+    monkeypatch.setattr(trimesh.Trimesh, "convex_hull", property(fail))
+    compute_inertial(_open_tetrahedron(), 1000.0, InertialOverride(), name="upper_arm")
+    errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(errors) == 1 and "upper_arm" in errors[0]

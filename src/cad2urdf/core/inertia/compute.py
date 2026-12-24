@@ -18,18 +18,27 @@ def compute_inertial(
     mesh: trimesh.Trimesh,
     density: float,
     override: InertialOverride,
+    *,
+    name: str | None = None,
 ) -> tuple[float, NDArray[Any], NDArray[Any]]:
-    """Return (mass, com_3, inertia_3x3). Override fields take precedence.
+    """Return (mass [kg], com_3 [m], inertia_3x3 [kg*m^2, about the COM]).
+
+    Override fields take precedence. A mass override without an inertia
+    override scales the auto inertia by the mass ratio (uniform density), so
+    the two stay consistent; an inertia override is used verbatim.
 
     Only valid closed volumes are integrated. A watertight, consistently wound
     but inside-out mesh is inverted (on a copy). Non-watertight or
     inconsistently wound meshes fall back to convex-hull approximation with a
     logged warning. The input mesh is never mutated.
-    """
-    if density <= 0:
-        raise ValueError(f"density must be positive, got {density}")
 
-    mesh_name = getattr(mesh, "metadata", {}).get("file_name", "<unnamed>")
+    `name` (the link name) identifies the mesh in warnings and errors; without
+    it the mesh's own file name is used.
+    """
+    mesh_name = name or getattr(mesh, "metadata", {}).get("file_name") or "<unnamed>"
+    if density <= 0:
+        raise ValueError(f"density must be positive, got {density} (mesh {mesh_name})")
+
     hull_reason: str | None = None
     if not mesh.is_watertight:
         hull_reason = "non-watertight"
@@ -54,8 +63,9 @@ def compute_inertial(
             mesh = mesh.convex_hull
         except Exception as e:  # QhullError or anything else
             log.error(
-                "convex hull failed for %s mesh: %s. Returning zero-mass fallback.",
+                "convex hull failed for %s mesh %s: %s. Returning zero-mass fallback.",
                 hull_reason,
+                mesh_name,
                 e,
             )
             zero_com = np.zeros(3)
@@ -75,5 +85,10 @@ def compute_inertial(
 
     mass = override.mass if override.mass is not None else auto_mass
     com = override.com if override.com is not None else auto_com
-    inertia = override.inertia if override.inertia is not None else auto_inertia
+    if override.inertia is not None:
+        inertia = override.inertia
+    elif override.mass is not None and auto_mass > 0:
+        inertia = auto_inertia * (override.mass / auto_mass)
+    else:
+        inertia = auto_inertia
     return mass, com, inertia

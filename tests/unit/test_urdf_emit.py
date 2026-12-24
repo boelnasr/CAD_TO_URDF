@@ -4,6 +4,7 @@ from xml.etree import ElementTree as ET
 import numpy as np
 import pytest
 
+from cad2urdf.core.config.loader import origin_from_xyz_rpy
 from cad2urdf.core.kinematic.model import (
     InertialOverride,
     Joint,
@@ -259,9 +260,9 @@ def test_emit_urdf_includes_color_for_known_material(tmp_path: Path) -> None:
     assert abs(float(parts[2]) - 0.88) < 1e-6
 
 
-def test_emit_urdf_clamps_pitch_for_numerical_drift(tmp_path: Path) -> None:
-    """P3: arcsin input slightly beyond [-1, 1] must not produce NaN — clamp prevents it."""
-    # Construct a joint whose rotation has R[2,0] = -1.0000001 (out-of-range for arcsin)
+def test_emit_urdf_pitch_is_finite_for_numerical_drift(tmp_path: Path) -> None:
+    """P3: |R[2,0]| slightly above 1 must not produce NaN."""
+    # Construct a joint whose rotation has R[2,0] = -1.0000001 (outside [-1, 1])
     origin = np.eye(4)
     origin[2, 0] = 1.0000001  # so -R[2,0] = -1.0000001
     j = Joint(
@@ -286,7 +287,7 @@ def test_emit_urdf_clamps_pitch_for_numerical_drift(tmp_path: Path) -> None:
     assert origin_el is not None
     rpy_str = origin_el.attrib["rpy"]
     rpy_vals = [float(v) for v in rpy_str.split()]
-    assert all(np.isfinite(rpy_vals)), f"Non-finite RPY values after clamp: {rpy_vals}"
+    assert all(np.isfinite(rpy_vals)), f"Non-finite RPY values: {rpy_vals}"
 
 
 def test_emit_urdf_rejects_mesh_path_with_dotdot(tmp_path: Path) -> None:
@@ -383,3 +384,126 @@ def test_emit_urdf_inertial_round_trips_thin_plate_issue23(tmp_path: Path) -> No
     assert float(m_el.attrib["value"]) == pytest.approx(mass, rel=1e-12, abs=0.0)
     emitted_com = [float(v) for v in o_el.attrib["xyz"].split()]
     assert emitted_com == pytest.approx(list(com), rel=1e-12, abs=0.0)
+
+
+def _emit_joint_element(joint: Joint, tmp_path: Path) -> ET.Element:
+    out = tmp_path / "robot.urdf"
+    emit_urdf(_simple_two_link_robot(joint), out, package_name="p")
+    el = ET.parse(out).getroot().find("joint")
+    assert el is not None
+    return el
+
+
+def _emitted_origin(origin: np.ndarray, tmp_path: Path) -> tuple[str, str]:
+    joint = Joint("j", "fixed", "base", "tip", np.array([1.0, 0.0, 0.0]), origin=origin)
+    el = _emit_joint_element(joint, tmp_path).find("origin")
+    assert el is not None
+    return el.attrib["xyz"], el.attrib["rpy"]
+
+
+def _rebuild(xyz: str, rpy: str) -> np.ndarray:
+    return origin_from_xyz_rpy([float(v) for v in xyz.split()], [float(v) for v in rpy.split()])
+
+
+def test_joint_limits_round_trip_exactly(tmp_path: Path) -> None:
+    joint = Joint(
+        "j",
+        "revolute",
+        "base",
+        "tip",
+        np.array([0.0, 0.0, 1.0]),
+        limit_lower=-4.71238898,
+        limit_upper=1.23456789012345,
+        effort=1234567.5,
+        velocity=2.26892803,
+    )
+    limit = _emit_joint_element(joint, tmp_path).find("limit")
+    assert limit is not None
+    assert limit.attrib == {
+        "lower": "-4.71238898",
+        "upper": "1.23456789012345",
+        "effort": "1234567.5",
+        "velocity": "2.26892803",
+    }
+
+
+@pytest.mark.parametrize(
+    ("rpy", "expected"),
+    [
+        ([1.5707963, 0.0, 0.0], "1.5707963 0 0"),
+        ([0.0, 1.5707963, 0.0], "0 1.5707963 0"),
+        ([0.0, 0.0, 1.5707963], "0 0 1.5707963"),
+        ([0.0, -1.5707963, 0.0], "0 -1.5707963 0"),
+        ([-0.0, -0.0, -0.0], "0 0 0"),
+    ],
+)
+def test_user_rpy_is_emitted_without_float_noise(
+    rpy: list[float], expected: str, tmp_path: Path
+) -> None:
+    xyz_text, rpy_text = _emitted_origin(
+        origin_from_xyz_rpy([0.123456789, -1e-17, -0.0], rpy), tmp_path
+    )
+    assert rpy_text == expected
+    assert xyz_text == "0.123456789 0 0"
+
+
+def test_axis_is_emitted_with_12_digits_and_no_negative_zero(tmp_path: Path) -> None:
+    axis = np.array([1.0, -1e-17, 1.0]) / np.sqrt(2.0)
+    el = _emit_joint_element(Joint("j", "continuous", "base", "tip", axis), tmp_path).find("axis")
+    assert el is not None
+    assert el.attrib["xyz"] == "0.707106781187 0 0.707106781187"
+
+
+# 12 significant digits leave up to 5e-12 rad per angle.
+_ROTATION_ATOL = 2e-11
+
+
+def test_emitted_rpy_rebuilds_random_rotations(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        q, _r = np.linalg.qr(rng.normal(size=(3, 3)))
+        origin = np.eye(4)
+        origin[:3, :3] = q * np.sign(np.linalg.det(q))
+        origin[:3, 3] = rng.uniform(-1.0, 1.0, size=3)
+        rebuilt = _rebuild(*_emitted_origin(origin, tmp_path))
+        assert np.allclose(rebuilt, origin, rtol=0.0, atol=_ROTATION_ATOL)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+@pytest.mark.parametrize("offset", [0.0, 1e-14, 1e-11, 1e-9, 2.7e-8, 9e-7, 1.1e-6, 1e-4])
+def test_emitted_rpy_rebuilds_rotation_near_gimbal_lock(
+    offset: float, sign: float, tmp_path: Path
+) -> None:
+    pitch = sign * (np.pi / 2 - offset)
+    exact = origin_from_xyz_rpy([0.0, 0.0, 0.0], [0.3, pitch, -1.1])
+    # The same pose as a product, i.e. with the roundoff a CAD transform chain has.
+    turn = origin_from_xyz_rpy([0.0, 0.0, 0.0], [0.7, 0.2, 0.4])
+    composed = turn @ (turn.T @ exact)
+    for origin in (exact, composed):
+        rebuilt = _rebuild(*_emitted_origin(origin, tmp_path))
+        assert np.allclose(rebuilt, origin, rtol=0.0, atol=_ROTATION_ATOL)
+
+
+def test_exact_gimbal_lock_puts_the_free_angle_in_roll(tmp_path: Path) -> None:
+    origin = origin_from_xyz_rpy([0.0, 0.0, 0.0], [0.3, np.pi / 2, 0.1])
+    _, rpy = _emitted_origin(origin, tmp_path)
+    roll, pitch, yaw = (float(v) for v in rpy.split())
+    assert (roll, pitch) == pytest.approx((0.2, np.pi / 2), abs=1e-11)
+    assert yaw == 0.0
+
+
+def test_emit_urdf_warning_names_the_link(tmp_path: Path, caplog) -> None:
+    """An absolute mesh is integrated in the emitter; its URI is then rejected."""
+    import trimesh
+
+    cube = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    stl = tmp_path / "mesh_file.stl"
+    trimesh.Trimesh(cube.vertices, cube.faces[1:], process=False).export(str(stl))
+    link = Link("upper_arm", stl, stl, 2700.0, "aluminum_6061", InertialOverride())
+    with pytest.raises(ValueError, match="mesh path must be relative"):
+        emit_urdf(
+            Robot("r", "upper_arm", {"upper_arm": link}, {}),
+            tmp_path / "r.urdf",
+            package_name="p",
+        )
+    assert "mesh upper_arm is non-watertight" in caplog.text

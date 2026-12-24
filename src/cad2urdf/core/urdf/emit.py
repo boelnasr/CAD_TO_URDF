@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -15,8 +16,14 @@ from cad2urdf.core.inertia.materials import lookup
 from cad2urdf.core.kinematic.model import Joint, Link, Robot
 
 
-def _format_xyz(v: NDArray[Any]) -> str:
-    return " ".join(f"{x:g}" for x in v.tolist())
+def _format_derived(values: Iterable[float]) -> str:
+    """Space-joined values with 12 significant digits, for joint origins and axes.
+
+    They pass through trig or normalisation, so the last few of a double's
+    digits are noise: 12 digits give the user's 1.5707963 back, and residues
+    such as 6e-17 (or -0.0) become a plain 0.
+    """
+    return " ".join("0" if abs(x) < 1e-12 else f"{x:.12g}" for x in values)
 
 
 def _num(x: float) -> str:
@@ -24,24 +31,27 @@ def _num(x: float) -> str:
 
     Inertial terms need full precision: for thin plates Ixx + Iyy exceeds Izz
     only around the 7th significant digit, so `%g` rounding can flip the
-    triangle inequality, which simulators reject. Origins/axes keep `%g`.
+    triangle inequality, which simulators reject. Joint limits must not move
+    past the real limit. Origins/axes are derived values: see `_format_derived`.
     """
     r = repr(float(x))
     return r[:-2] if r.endswith(".0") else r
 
 
 def _origin_xyz_rpy(m: NDArray[Any]) -> tuple[str, str]:
-    """Decompose a 4x4 homogeneous transform into URDF xyz + roll-pitch-yaw strings."""
+    """Decompose a 4x4 homogeneous transform into URDF xyz [m] + roll-pitch-yaw [rad] strings."""
     xyz = m[:3, 3]
     rot = m[:3, :3]
-    pitch = float(np.arcsin(np.clip(-rot[2, 0], -1.0, 1.0)))
-    if abs(np.cos(pitch)) > 1e-6:
-        roll = float(np.arctan2(rot[2, 1], rot[2, 2]))
-        yaw = float(np.arctan2(rot[1, 0], rot[0, 0]))
-    else:
-        roll = float(np.arctan2(-rot[1, 2], rot[1, 1]))
-        yaw = 0.0
-    return _format_xyz(xyz), f"{roll:g} {pitch:g} {yaw:g}"
+    # arctan2, not arcsin: arcsin loses half the digits near +-90 deg.
+    cos_pitch = float(np.hypot(rot[0, 0], rot[1, 0]))
+    pitch = float(np.arctan2(-rot[2, 0], cos_pitch))
+    # In gimbal lock only roll -+ yaw is defined, so yaw is free: choose 0. The
+    # bound is roundoff-sized because the choice costs up to cos_pitch in accuracy.
+    yaw = float(np.arctan2(rot[1, 0], rot[0, 0])) if cos_pitch > 1e-12 else 0.0
+    # Roll from Rz(-yaw) * R, so it absorbs the error of an ill-conditioned yaw.
+    sy, cy = np.sin(yaw), np.cos(yaw)
+    roll = float(np.arctan2(sy * rot[0, 2] - cy * rot[1, 2], cy * rot[1, 1] - sy * rot[0, 1]))
+    return _format_derived(xyz.tolist()), _format_derived((roll, pitch, yaw))
 
 
 def _emit_inertial(parent: ET.Element, link: Link) -> None:
@@ -58,7 +68,10 @@ def _emit_inertial(parent: ET.Element, link: Link) -> None:
         if not isinstance(mesh, trimesh.Trimesh):
             return
         mass, com, inertia = compute_inertial(
-            mesh, density=link.material_density, override=link.inertial_override
+            mesh,
+            density=link.material_density,
+            override=link.inertial_override,
+            name=link.name,
         )
     else:
         ov = link.inertial_override
@@ -98,7 +111,7 @@ def _emit_link(parent: ET.Element, link: Link, package_name: str) -> None:
     el = ET.SubElement(parent, "link", attrib={"name": link.name})
     _emit_inertial(el, link)
 
-    if link.visual_mesh_path is None or link.collision_mesh_path is None:
+    if link.visual_mesh_path is None:
         return  # frame link: bare <link/>
 
     visual = ET.SubElement(el, "visual")
@@ -111,6 +124,9 @@ def _emit_link(parent: ET.Element, link: Link, package_name: str) -> None:
     )
     if link.material_name is not None:
         ET.SubElement(visual, "material", attrib={"name": link.material_name})
+
+    if link.collision_mesh_path is None:
+        return  # visual-only link: drawn, but no contact geometry
 
     collision = ET.SubElement(el, "collision")
     ET.SubElement(collision, "origin", attrib={"xyz": "0 0 0", "rpy": "0 0 0"})
@@ -129,10 +145,13 @@ def _emit_joint(parent: ET.Element, joint: Joint) -> None:
     ET.SubElement(el, "parent", attrib={"link": joint.parent})
     ET.SubElement(el, "child", attrib={"link": joint.child})
     if joint.type in {"revolute", "prismatic", "continuous", "planar"}:
-        ET.SubElement(el, "axis", attrib={"xyz": _format_xyz(joint.axis)})
+        ET.SubElement(el, "axis", attrib={"xyz": _format_derived(joint.axis.tolist())})
     if joint.type in {"revolute", "prismatic"}:
-        if any(
-            v is None for v in (joint.limit_lower, joint.limit_upper, joint.effort, joint.velocity)
+        if (
+            joint.limit_lower is None
+            or joint.limit_upper is None
+            or joint.effort is None
+            or joint.velocity is None
         ):
             raise ValueError(
                 f"joint {joint.name!r}: revolute/prismatic joints require"
@@ -142,10 +161,10 @@ def _emit_joint(parent: ET.Element, joint: Joint) -> None:
             el,
             "limit",
             attrib={
-                "lower": f"{joint.limit_lower:g}",
-                "upper": f"{joint.limit_upper:g}",
-                "effort": f"{joint.effort:g}",
-                "velocity": f"{joint.velocity:g}",
+                "lower": _num(joint.limit_lower),
+                "upper": _num(joint.limit_upper),
+                "effort": _num(joint.effort),
+                "velocity": _num(joint.velocity),
             },
         )
 

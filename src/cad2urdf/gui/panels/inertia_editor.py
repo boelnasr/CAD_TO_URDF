@@ -192,6 +192,7 @@ class InertiaEditorDock(QDockWidget):
                 mesh_path=mesh_path,
                 density=self.density_spin.value(),
                 override=link.inertial_override,
+                link_name=link.name,
             )
         )
         self._worker.finished.connect(self._on_recompute_finished)

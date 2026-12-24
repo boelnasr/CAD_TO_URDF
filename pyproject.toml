@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cad2urdf"
-version = "1.1.0"
+version = "1.2.0"
 description = "Convert CAD assemblies (STEP/IGES/STL/OBJ) to ROS-ready URDF packages"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -67,6 +67,9 @@ cad2urdf-mcp = "cad2urdf.mcp.server:run"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"cad2urdf.core.inertia" = ["materials.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

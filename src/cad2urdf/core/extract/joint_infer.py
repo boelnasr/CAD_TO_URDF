@@ -89,7 +89,8 @@ def _unit(vector: NDArray[Any]) -> NDArray[Any]:
     norm = float(np.linalg.norm(vector))
     if not math.isfinite(norm) or norm <= np.finfo(float).eps:
         raise ValueError("invalid zero-length geometry direction")
-    return np.asarray(vector, dtype=float) / norm
+    unit: NDArray[Any] = np.asarray(vector, dtype=float) / norm
+    return unit
 
 
 def _bounds_of(shape: Any, *, unit_scale: float) -> _Bounds:

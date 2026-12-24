@@ -7,6 +7,7 @@ STL/OBJ inputs (one mesh per link, joints from YAML) or one CAD assembly
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import logging
 import shutil
 import sys
@@ -16,6 +17,7 @@ import numpy as np
 
 from cad2urdf.core.config.loader import (
     JointsConfig,
+    LinkSpec,
     load_joints_config,
     origin_from_xyz_rpy,
 )
@@ -123,17 +125,26 @@ def _load_mesh_to_link(
     # Always export to STL inside the package (URDF mesh references prefer STL).
     visual_stl = visual_dir / f"{name}.stl"
     mesh.export(str(visual_stl), file_type="stl")
-    (collision_dir / f"{name}.stl").write_bytes(visual_stl.read_bytes())
+    spec = cfg.links.get(name, LinkSpec())
+    if not spec.visual_only:
+        (collision_dir / f"{name}.stl").write_bytes(visual_stl.read_bytes())
 
     material_name = cfg.materials.get(name, "aluminum_6061")
     mat = lookup(material_name)
     link = Link(
         name=name,
         visual_mesh_path=Path("meshes/visual") / f"{name}.stl",
-        collision_mesh_path=Path("meshes/collision") / f"{name}.stl",
-        material_density=mat.density_kg_m3,
+        collision_mesh_path=(
+            None if spec.visual_only else Path("meshes/collision") / f"{name}.stl"
+        ),
+        # Without a density no inertia is computed, so none is emitted.
+        material_density=None if spec.visual_only else mat.density_kg_m3,
         material_name=material_name,
-        inertial_override=InertialOverride(),
+        inertial_override=InertialOverride(
+            mass=spec.mass,
+            com=None if spec.com is None else np.array(spec.com),
+            inertia=None if spec.inertia is None else np.array(spec.inertia),
+        ),
         origin=np.eye(4),
     )
     return link, visual_stl
@@ -267,7 +278,7 @@ def _populate_inertia(link: Link, abs_visual_path: Path) -> Link:
     import trimesh as _trimesh  # local import; trimesh already in core deps
 
     if link.material_density is None:
-        # No density (e.g. a meshless frame link) — nothing to auto-compute.
+        # No density (a meshless frame or visual-only link) — nothing to auto-compute.
         return link
     mesh = _trimesh.load(str(abs_visual_path), file_type="stl", force="mesh")
     if not isinstance(mesh, _trimesh.Trimesh):
@@ -277,6 +288,7 @@ def _populate_inertia(link: Link, abs_visual_path: Path) -> Link:
         mesh,
         density=link.material_density,
         override=link.inertial_override,
+        name=link.name,
     )
     return Link(
         name=link.name,
@@ -316,12 +328,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
         if args.robot_name:
-            cfg = JointsConfig(
-                robot_name=args.robot_name,
-                base_link=cfg.base_link,
-                joints=cfg.joints,
-                materials=cfg.materials,
-            )
+            cfg = dataclasses.replace(cfg, robot_name=args.robot_name)
 
         # Each input becomes a link named after its stem and is written to
         # meshes/visual/<stem>.stl, so a shared stem would overwrite one mesh and
@@ -338,6 +345,18 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 2
             seen_stems[key] = inp
+
+        # A typo here would silently keep the computed mass or the collision mesh.
+        link_names = {inp.stem for inp in args.inputs}
+        unknown = sorted(set(cfg.links) - link_names)
+        if unknown:
+            print(
+                f"error: config {args.joints}: 'links' has no matching input mesh for "
+                f"{', '.join(map(repr, unknown))} (link names are the input file stems: "
+                f"{', '.join(map(repr, sorted(link_names)))})",
+                file=sys.stderr,
+            )
+            return 2
     package_name = args.package_name or args.out.name
 
     # ------------------------------------------------------------------
