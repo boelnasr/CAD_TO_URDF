@@ -6,7 +6,7 @@
 
 STL / OBJ meshes or a STEP / IGES assembly in. URDF, meshes, inertia, launch file and RViz config out.
 
-[![CI](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml/badge.svg)](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml) [![tests](https://img.shields.io/badge/tests-436%20passed-brightgreen)](#development) [![python](https://img.shields.io/badge/python-3.10%2B-blue)](#install) [![ROS 2](https://img.shields.io/badge/ROS%202-Humble-22314E)](#install) [![license](https://img.shields.io/badge/license-MIT-blue)](#license) [![status](https://img.shields.io/badge/status-v1.1.0-brightgreen)](#status--roadmap)
+[![CI](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml/badge.svg)](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml) [![tests](https://img.shields.io/badge/tests-438%20passed-brightgreen)](#development) [![python](https://img.shields.io/badge/python-3.10%2B-blue)](#install) [![ROS 2](https://img.shields.io/badge/ROS%202-Humble-22314E)](#install) [![license](https://img.shields.io/badge/license-MIT-blue)](#license) [![status](https://img.shields.io/badge/status-v1.1.0-brightgreen)](#status--roadmap)
 
 <img src="docs/assets/demo.gif" width="900" alt="The cad2urdf GUI building a KUKA LBR iiwa14: eight link meshes are imported, chained by seven revolute joints until the arm stands assembled, orbited in the 3D viewport, given mass and inertia from aluminium, and exported as a ROS 2 package">
 
@@ -399,7 +399,7 @@ Validation enforces structural correctness (top-level mapping, required string f
 
 ## Materials
 
-The default material table ships at [`config/materials.json`](config/materials.json) with 7 presets:
+The default material table ships at [`src/cad2urdf/core/inertia/materials.json`](src/cad2urdf/core/inertia/materials.json) with 7 presets:
 
 | Name | Density (kg/m³) | Notes |
 |---|---|---|
@@ -413,7 +413,7 @@ The default material table ships at [`config/materials.json`](config/materials.j
 
 Each entry also defines an RGBA color used in the URDF `<material>` block, surfaced in RViz / Gazebo.
 
-To use a custom material, add it to `config/materials.json` (the loader caches the result per process via `@cache`). The returned table is wrapped in `MappingProxyType` so callers can't accidentally corrupt the global table.
+To use a custom material, add it to `src/cad2urdf/core/inertia/materials.json` in an editable install (the loader caches the result per process via `@cache`). The returned table is wrapped in `MappingProxyType` so callers can't accidentally corrupt the global table.
 
 ---
 
@@ -632,7 +632,7 @@ Schema migrations live in a `_MIGRATIONS: dict[(int,int), Callable]` registry �
 
 ```bash
 unset PYTHONPATH AMENT_PREFIX_PATH    # strip ROS leakage
-pytest                                # 436 passing unit + integration + GUI tests
+pytest                                # 438 passing unit + integration + GUI tests
 pytest -m slow                        # ManipulaPy validation tests (need [urdf-io])
 ```
 
@@ -649,9 +649,10 @@ mypy                                  # strict mode on src/cad2urdf/{core,gui,mc
 
 [GitHub Actions](.github/workflows/ci.yml) runs on every push to `main` and every
 pull request. A dedicated **unit tests** job runs `pytest tests/unit`, providing
-an explicit unit-test status check. The full CI job separately enforces **ruff**
-(lint), **mypy** (strict), and the complete unit + integration + GUI suite. It
-installs the `[dev,gui,step,mcp]` extras so the STEP/IGES (OCP) and Qt/VTK paths
+an explicit unit-test status check. A **wheel install** job converts
+`examples/two_cubes` from a normal, non-editable install. The full CI job
+separately enforces **ruff** (lint), **mypy** (strict), and the complete unit +
+integration + GUI suite. It installs the `[dev,gui,step,mcp]` extras so the STEP/IGES (OCP) and Qt/VTK paths
 are exercised, and runs the GUI/CAD tests headless under `xvfb` with
 `QT_QPA_PLATFORM=offscreen` + `PYVISTA_OFF_SCREEN=true`.
 Generated STEP and IGES fixtures exercise both CAD readers and the inference
@@ -678,7 +679,7 @@ cad2urdf/
 │   │   ├── kinematic/                # Robot/Link/Joint/InertialOverride + tree + validate
 │   │   ├── parsers/                  # stl, obj, shared CAF walk, step + iges wrappers
 │   │   ├── extract/                  # geometry inference, classification, spanning tree, Robot build
-│   │   ├── inertia/                  # materials table, mass/COM/inertia compute
+│   │   ├── inertia/                  # materials.json density table, mass/COM/inertia compute
 │   │   ├── meshing/                  # OCC tessellation hook
 │   │   ├── urdf/                     # emit (URDF 1.0 XML), package (ROS scaffolding)
 │   │   ├── validation/               # manipulapy_gate (lazy-import)
@@ -689,7 +690,6 @@ cad2urdf/
 │   ├── unit/                         # one file per core module
 │   ├── integration/                  # end-to-end CLI + STEP/IGES/inference runs
 │   └── gui/                          # Qt + viewport (offscreen)
-├── config/materials.json             # default density table
 ├── docs/superpowers/                 # specs/ + plans/ — design source of truth
 ├── pyproject.toml                    # Python 3.10+, manipulapy in [urdf-io] extra
 ├── environment.yml                   # conda + pip scaffolding for the verified OCP path

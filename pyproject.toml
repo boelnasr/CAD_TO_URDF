@@ -68,6 +68,9 @@ cad2urdf-mcp = "cad2urdf.mcp.server:run"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"cad2urdf.core.inertia" = ["materials.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra -q --strict-markers"

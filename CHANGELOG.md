@@ -3,6 +3,15 @@
 All notable user-facing changes to `cad2urdf` are documented here. This project
 follows [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- Packaging: the default materials table now ships inside the `cad2urdf` package.
+  Non-editable installs (a wheel, or `pip install git+…`) failed every conversion
+  that needs a density with "materials table not found". The file moved from
+  `config/materials.json` to `src/cad2urdf/core/inertia/materials.json`.
+
 ## [1.1.0] - 2026-11-22
 
 ### Added
