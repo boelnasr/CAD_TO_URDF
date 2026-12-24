@@ -3,14 +3,35 @@
 All notable user-facing changes to `cad2urdf` are documented here. This project
 follows [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.2.0] - 2026-12-24
+
+### Added
+
+- Joints YAML: an optional `links:` section sets a known `mass`, `com` and
+  `inertia` per link. Computed values treat every part as solid material, which
+  makes hollow castings too heavy. A name that matches no input mesh is an error.
+- Joints YAML: `visual_only: true` under `links:` marks a part that is only drawn,
+  such as a camera's field of view. It gets no collision and no inertial block.
+
+### Changed
+
+- A mass override without an inertia override now scales the computed inertia by
+  the same ratio, assuming uniform density. Before, the inertia kept the value of
+  the computed mass. This also applies to mass overrides set in the GUI.
+- URDF joint limits (lower, upper, effort, velocity) are written exactly, and
+  joint origins and axes with 12 significant digits. This replaces the
+  6-digit format kept in 1.1.0, which could round a limit slightly past its real
+  value (`-4.71238898` became `-4.71239`).
 
 ### Fixed
 
+- Inertia: the warning about a non-watertight mesh names the link instead of
+  `<unnamed>`.
 - Packaging: the default materials table now ships inside the `cad2urdf` package.
   Non-editable installs (a wheel, or `pip install git+…`) failed every conversion
   that needs a density with "materials table not found". The file moved from
   `config/materials.json` to `src/cad2urdf/core/inertia/materials.json`.
+- `cad2urdf.__version__` reports the release version again; 1.1.0 still said `1.0.0`.
 
 ## [1.1.0] - 2026-11-22
 

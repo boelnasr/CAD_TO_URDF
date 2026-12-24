@@ -6,7 +6,7 @@
 
 STL / OBJ meshes or a STEP / IGES assembly in. URDF, meshes, inertia, launch file and RViz config out.
 
-[![CI](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml/badge.svg)](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml) [![tests](https://img.shields.io/badge/tests-438%20passed-brightgreen)](#development) [![python](https://img.shields.io/badge/python-3.10%2B-blue)](#install) [![ROS 2](https://img.shields.io/badge/ROS%202-Humble-22314E)](#install) [![license](https://img.shields.io/badge/license-MIT-blue)](#license) [![status](https://img.shields.io/badge/status-v1.1.0-brightgreen)](#status--roadmap)
+[![CI](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml/badge.svg)](https://github.com/boelnasr/CAD_TO_URDF/actions/workflows/ci.yml) [![tests](https://img.shields.io/badge/tests-531%20passed-brightgreen)](#development) [![python](https://img.shields.io/badge/python-3.10%2B-blue)](#install) [![ROS 2](https://img.shields.io/badge/ROS%202-Humble-22314E)](#install) [![license](https://img.shields.io/badge/license-MIT-blue)](#license) [![status](https://img.shields.io/badge/status-v1.2.0-brightgreen)](#status--roadmap)
 
 <img src="docs/assets/demo.gif" width="900" alt="The cad2urdf GUI building a KUKA LBR iiwa14: eight link meshes are imported, chained by seven revolute joints until the arm stands assembled, orbited in the 3D viewport, given mass and inertia from aluminium, and exported as a ROS 2 package">
 
@@ -33,7 +33,8 @@ STL / OBJ meshes or a STEP / IGES assembly in. URDF, meshes, inertia, launch fil
 
 | Version | Status | Scope |
 |---|---|---|
-| **v1.1.0** (current) | shipped | 28 bug fixes (#2–#28, #30): correct STEP/IGES and fallback inertia, exact joint axes after re-rooting, safe project saves, GUI and MCP crash fixes; `scipy` core dependency; ManipulaPy ≥ 1.4.2; README demo GIF |
+| **v1.2.0** (current) | shipped | Known mass, COM and inertia per link and visual-only links in the joints YAML; mass overrides scale the computed inertia; exact joint limits in the URDF; wheel and `pip install git+…` installs work |
+| v1.1.0 | shipped | 28 bug fixes (#2–#28, #30): correct STEP/IGES and fallback inertia, exact joint axes after re-rooting, safe project saves, GUI and MCP crash fixes; `scipy` core dependency; ManipulaPy ≥ 1.4.2; README demo GIF |
 | v1.0.0 | shipped | STEP + IGES assembly import across CLI, GUI, and MCP, with conservative geometry-based inference of continuous/prismatic joints and a safe fixed fallback |
 | v0.2.0a0 | shipped | PyQt6/VTK GUI, end-to-end MCP control, and STEP assembly import |
 | v0.1.0a0 | shipped | CLI core: STL/OBJ in, full ROS package out, ManipulaPy validation gate |
@@ -49,7 +50,7 @@ and the [changelog](CHANGELOG.md).
 
 ## Install
 
-### Pip-only path (recommended for v1.1.0)
+### Pip-only path (recommended for v1.2.0)
 
 ```bash
 python3.10 -m venv .venv
@@ -340,7 +341,7 @@ cad2urdf <inputs>... -o OUT_DIR [--joints CONFIG.yaml] [options]
 |---|---|
 | `<inputs>...` | One or more STL or OBJ files (each file's stem becomes a link name), **or** one STEP/IGES assembly (`.stp`, `.step`, `.igs`, `.iges`; needs the `[step]` extra). CAD assemblies cannot be mixed with other inputs. |
 | `-o, --out PATH` | Output directory. Will be created if missing. If pre-existing, **never** deleted on rollback (we only clean dirs we created). |
-| `--joints PATH` | YAML config defining joint topology, axes, limits, and per-link materials (required for STL/OBJ; ignored for CAD assemblies). |
+| `--joints PATH` | YAML config defining joint topology, axes, limits, per-link materials, and per-link [inertial values and visual-only flags](#known-inertial-values-and-visual-only-links) (required for STL/OBJ; ignored for CAD assemblies). |
 | `--robot-name NAME` | Override `robot_name` from YAML, or the CAD filename stem. |
 | `--package-name NAME` | ROS package name. Must match `^[a-z][a-z0-9_]*$`. Defaults to `out_dir.name`. |
 | `--maintainer NAME` | Maintainer name written into `package.xml` (XML-escaped). Default `cad2urdf-user`. |
@@ -391,9 +392,79 @@ joints:
 materials:
   base: aluminum_6061
   link_1: steel_1018
+
+# Optional: known inertial values and visual-only links, by link name (= mesh stem).
+links:
+  link_1:
+    mass: 4.2                      # finite float > 0, kg. See the next section for all keys.
 ```
 
-Validation enforces structural correctness (top-level mapping, required string fields, axis length=3, origin xyz/rpy length=3, materials dict[str,str]) and rejects non-finite numerics (`.nan`, `.inf`). Errors point at the offending YAML key with the file path and joint index.
+Validation enforces structural correctness (top-level mapping, required string fields, axis length=3, origin xyz/rpy length=3, materials dict[str,str]) and rejects non-finite numerics (`.nan`, `.inf`). Errors point at the offending YAML key with the file path and the joint index or link name.
+
+### Known inertial values and visual-only links
+
+By default every link is treated as solid material, and an open (non-watertight)
+mesh as its convex hull. Real robot parts are often hollow castings, so their
+computed mass comes out too high. If you know the real values, for example from a
+datasheet, set them under `links:`. The same block marks parts that should only
+be drawn, such as a camera's field of view.
+
+```yaml
+robot_name: arm_with_camera
+base_link: base
+
+joints:
+  - name: shoulder
+    type: revolute
+    parent: base
+    child: upper_arm
+    axis: [0.0, 0.0, 1.0]
+    origin:
+      xyz: [0.0, 0.0, 0.2]
+      rpy: [0.0, 0.0, 0.0]
+    limits:
+      lower: -3.14
+      upper: 3.14
+      effort: 100.0
+      velocity: 2.0
+  - name: camera_mount
+    type: fixed
+    parent: upper_arm
+    child: camera_fov
+    origin:
+      xyz: [0.0, 0.0, 0.4]
+      rpy: [0.0, 0.0, 0.0]
+
+links:
+  upper_arm:
+    mass: 11.5                     # kg
+    com: [0.0, 0.0, 0.1]           # m, in the link frame
+    inertia:                       # kg·m², about the COM, axes parallel to the link frame
+      ixx: 0.1
+      iyy: 0.1
+      izz: 0.02
+      ixy: 0.0                     # products of inertia are optional, default 0
+      ixz: 0.0
+      iyz: 0.0
+  camera_fov:
+    visual_only: true
+```
+
+This example expects the inputs `base`, `upper_arm` and `camera_fov` (`.stl` or `.obj`).
+Every key of a link entry is optional:
+
+| Key | Unit and frame | Effect |
+|---|---|---|
+| `mass` | kg, > 0 | Replaces the computed mass. Without `inertia`, the computed inertia is scaled by the same ratio, which assumes uniform density. |
+| `com` | m, link frame | Replaces the computed center of mass. It moves only the COM and leaves the computed inertia as it is. |
+| `inertia` | kg·m², about the COM, axes parallel to the link frame | Used exactly as given. `ixx`, `iyy` and `izz` are required, and the tensor must be positive definite. |
+| `visual_only` | `true` / `false` (default) | The link is drawn but gets no `<collision>`, no `<inertial>` and no file in `meshes/collision/`. Its material still sets the color. Cannot be combined with `mass`, `com` or `inertia`. |
+
+A name under `links:` that matches no input mesh is an error, because a typo would
+otherwise silently leave the wrong mass in the URDF. Unknown keys are errors too.
+Write small numbers as `0.001` or `1.0e-3`: YAML reads `1e-3` as text, which is rejected.
+
+`links:` does not apply to STEP/IGES assemblies, because `--joints` is ignored for them.
 
 ---
 
@@ -498,7 +569,9 @@ hardware use.
 Mass, center of mass, and the 3×3 inertia tensor are derived from the mesh and a
 material density. Non-watertight meshes (common in exported CAD) fall back to
 their convex hull; a degenerate hull falls back to zero mass. Any
-`InertialOverride` field the user set wins over the computed value.
+`InertialOverride` field the user set wins over the computed value. A mass
+override without an inertia override also scales the computed inertia by
+`override mass / computed mass`, so the two stay consistent.
 
 ```mermaid
 flowchart TD
@@ -510,7 +583,7 @@ flowchart TD
     E --> F{"hull built?"}
     F -->|yes| D
     F -->|no| G["zero-mass fallback"]
-    D --> H["merge overrides<br/>(override wins per field)"]
+    D --> H["merge overrides<br/>(override wins per field,<br/>mass alone scales inertia)"]
     G --> H
     H --> OUT["returns mass, com (3-vector), inertia (3x3)"]
 ```
@@ -592,12 +665,13 @@ flowchart TD
 
 URDF expresses joint placement as `xyz` + fixed-axis roll-pitch-yaw; internally a
 joint carries a 4×4 homogeneous transform. The two conversions round-trip; the
-decomposition handles the gimbal-lock case where `cos(pitch) ≈ 0`.
+decomposition handles the gimbal-lock case where `cos(pitch) ≈ 0`. The emitter
+writes the result with 12 significant digits, which hides floating-point noise.
 
 ```mermaid
 flowchart LR
     XYZ["xyz, rpy = (r, p, y)"] -->|"R = Rz(y) . Ry(p) . Rx(r)<br/>T = R with translation xyz"| M["4x4 transform"]
-    M -->|"pitch = asin(-R(2,0))<br/>normal: roll=atan2(R(2,1),R(2,2)), yaw=atan2(R(1,0),R(0,0))<br/>gimbal lock: roll=atan2(-R(1,2),R(1,1)), yaw=0"| XYZ2["xyz, rpy"]
+    M -->|"c = hypot(R(0,0), R(1,0))<br/>pitch = atan2(-R(2,0), c)<br/>yaw = atan2(R(1,0), R(0,0)), gimbal lock: yaw = 0<br/>roll from Rz(-yaw) . R"| XYZ2["xyz, rpy"]
 ```
 
 ---
@@ -632,7 +706,7 @@ Schema migrations live in a `_MIGRATIONS: dict[(int,int), Callable]` registry �
 
 ```bash
 unset PYTHONPATH AMENT_PREFIX_PATH    # strip ROS leakage
-pytest                                # 438 passing unit + integration + GUI tests
+pytest                                # 531 passing unit + integration + GUI tests
 pytest -m slow                        # ManipulaPy validation tests (need [urdf-io])
 ```
 
